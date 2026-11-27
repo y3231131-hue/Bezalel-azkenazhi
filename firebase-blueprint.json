@@ -1,0 +1,205 @@
+{
+  "entities": {
+    "UserDoc": {
+      "title": "UserDoc",
+      "description": "Private user settings and active flat pointer.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "activeFlatId": { "type": "string", "description": "Currently active flat invite code or empty string" },
+        "themeMode": { "type": "string", "enum": ["AUTO", "LIGHT", "DARK"] },
+        "zmanimCity": { "type": "string", "description": "Selected city key for Zmanim" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "activeFlatId", "themeMode", "zmanimCity", "createdAt", "updatedAt"]
+    },
+    "Flat": {
+      "title": "Flat",
+      "description": "Shared apartment workspace identified by invite code.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "rentTotal": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "inviteCode", "adminUid", "memberUids", "rentTotal", "createdAt", "updatedAt"]
+    },
+    "Flatmate": {
+      "title": "Flatmate",
+      "description": "Flatmate profile, rent settings, and daily cleaning state.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "claimedUid": { "type": "string" },
+        "emoji": { "type": "string" },
+        "colorHex": { "type": "string" },
+        "bio": { "type": "string" },
+        "room": { "type": "string" },
+        "bday": { "type": "string" },
+        "photoBase64": { "type": "string" },
+        "rentAmount": { "type": "number" },
+        "dailyJob": { "type": "string" },
+        "cleanedDays": { "type": "array" },
+        "rentPaidMonths": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "claimedUid", "emoji", "colorHex", "bio", "room", "bday", "photoBase64", "rentAmount", "dailyJob", "cleanedDays", "rentPaidMonths", "createdByUid", "memberUids", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Shared expense or settlement payment between flatmates.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["EXPENSE", "PAYMENT"] },
+        "description": { "type": "string" },
+        "amount": { "type": "number" },
+        "paidBy": { "type": "string" },
+        "paidTo": { "type": "string" },
+        "splitBetween": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kind", "description", "amount", "paidBy", "paidTo", "splitBetween", "createdByUid", "memberUids", "createdAt", "updatedAt"]
+    },
+    "ShoppingItem": {
+      "title": "ShoppingItem",
+      "description": "Shared flat shopping list item.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "done": { "type": "boolean" },
+        "addedBy": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "done", "addedBy", "createdByUid", "memberUids", "createdAt", "updatedAt"]
+    },
+    "Poll": {
+      "title": "Poll",
+      "description": "Flatmate poll or points bet.",
+      "type": "object",
+      "properties": {
+        "question": { "type": "string" },
+        "options": { "type": "array" },
+        "kind": { "type": "string", "enum": ["POLL", "BET"] },
+        "secret": { "type": "boolean" },
+        "stakeText": { "type": "string" },
+        "stakePoints": { "type": "integer" },
+        "closed": { "type": "boolean" },
+        "winnerIndex": { "type": "integer" },
+        "createdByName": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "votedUids": { "type": "array" },
+        "optionCounts": { "type": "object" },
+        "publicVotes": { "type": "object" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["question", "options", "kind", "secret", "stakeText", "stakePoints", "closed", "winnerIndex", "createdByName", "createdByUid", "votedUids", "optionCounts", "publicVotes", "memberUids", "createdAt", "updatedAt"]
+    },
+    "StatusPost": {
+      "title": "StatusPost",
+      "description": "24-hour flatmate story status update.",
+      "type": "object",
+      "properties": {
+        "authorName": { "type": "string" },
+        "text": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "seenByUids": { "type": "array" },
+        "expiresAtMs": { "type": "integer" },
+        "createdByUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorName", "text", "imageBase64", "seenByUids", "expiresAtMs", "createdByUid", "memberUids", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message in Flat Chat or a 1-on-1 DM channel.",
+      "type": "object",
+      "properties": {
+        "channel": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "edited": { "type": "boolean" },
+        "readByUids": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channel", "senderName", "text", "imageBase64", "edited", "readByUids", "createdByUid", "memberUids", "createdAt", "updatedAt"]
+    },
+    "Chore": {
+      "title": "Chore",
+      "description": "Recurring flat chore with description, frequency, and assigned flatmate.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "frequency": { "type": "string", "enum": ["DAILY", "TWICE_WEEKLY", "WEEKLY", "BIWEEKLY", "MONTHLY"] },
+        "assignedFlatmate": { "type": "string" },
+        "completed": { "type": "boolean" },
+        "createdByUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "description", "frequency", "assignedFlatmate", "completed", "createdByUid", "memberUids", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserDoc" },
+      "description": "User preferences and active flat ID."
+    },
+    "/flats/{flatId}": {
+      "schema": { "$ref": "#/entities/Flat" },
+      "description": "Shared flat metadata and membership."
+    },
+    "/flats/{flatId}/flatmates/{slotId}": {
+      "schema": { "$ref": "#/entities/Flatmate" },
+      "description": "Flatmate slots, profiles, rent, and daily cleaning status."
+    },
+    "/flats/{flatId}/ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Expenses and settlement payments."
+    },
+    "/flats/{flatId}/shopping/{itemId}": {
+      "schema": { "$ref": "#/entities/ShoppingItem" },
+      "description": "Shared shopping list items."
+    },
+    "/flats/{flatId}/polls/{pollId}": {
+      "schema": { "$ref": "#/entities/Poll" },
+      "description": "Flat polls and point bets."
+    },
+    "/flats/{flatId}/statusPosts/{postId}": {
+      "schema": { "$ref": "#/entities/StatusPost" },
+      "description": "24-hour flatmate status stories."
+    },
+    "/flats/{flatId}/chatMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Group flat chat and direct messages."
+    },
+    "/flats/{flatId}/chores/{choreId}": {
+      "schema": { "$ref": "#/entities/Chore" },
+      "description": "Assigned flat chores with recurrence frequency."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Flat Manager",
+  "description": "Shared flatmate hub for expenses, rent, cleaning, shopping, polls, bets, flat chat, direct messages, and daily zmanim.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

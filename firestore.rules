@@ -1,0 +1,455 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidStringList(listVal, minSize, maxSize) {
+      return listVal is list &&
+             listVal.size() >= minSize &&
+             listVal.size() <= maxSize &&
+             (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    function isFlatMember(flatId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/flats/$(flatId)) &&
+             request.auth.uid in get(/databases/$(database)/documents/flats/$(flatId)).data.memberUids;
+    }
+
+    function isFlatAdmin(flatId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/flats/$(flatId)) &&
+             get(/databases/$(database)/documents/flats/$(flatId)).data.adminUid == request.auth.uid;
+    }
+
+    // --- 1. User Document ---
+    function isValidUserDoc(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.activeFlatId is string && data.activeFlatId.size() <= 32 &&
+             data.themeMode is string && data.themeMode in ['AUTO', 'LIGHT', 'DARK'] &&
+             data.zmanimCity is string && data.zmanimCity.size() <= 60 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'activeFlatId', 'themeMode', 'zmanimCity', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'activeFlatId', 'themeMode', 'zmanimCity', 'createdAt', 'updatedAt']) &&
+                       isValidUserDoc(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUserDoc(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeFlatId', 'themeMode', 'zmanimCity', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- 2. Flat Document ---
+    function isValidFlat(data, flatId) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.inviteCode is string && data.inviteCode == flatId &&
+             data.adminUid is string && data.adminUid.size() >= 1 && data.adminUid.size() <= 128 &&
+             isValidStringList(data.memberUids, 1, 12) &&
+             data.adminUid in data.memberUids &&
+             data.rentTotal is number && data.rentTotal >= 0 && data.rentTotal <= 1000000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /flats/{flatId} {
+      // Allow get by exact unguessable inviteCode so flatmates can look up & join a flat
+      allow get: if isSignedIn() && isValidId(flatId);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(flatId) &&
+                       flatId.size() >= 6 &&
+                       flatId.size() <= 24 &&
+                       incoming().adminUid == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().keys().hasAll(['name', 'inviteCode', 'adminUid', 'memberUids', 'rentTotal', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'inviteCode', 'adminUid', 'memberUids', 'rentTotal', 'createdAt', 'updatedAt']) &&
+                       isValidFlat(incoming(), flatId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(flatId) &&
+                       isValidFlat(incoming(), flatId) &&
+                       incoming().inviteCode == existing().inviteCode &&
+                       incoming().adminUid == existing().adminUid &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Admin updates flat settings or removes a member
+                         (request.auth.uid == existing().adminUid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'rentTotal', 'memberUids', 'updatedAt'])) ||
+                         // New flatmate joins via invite code (adds only themselves)
+                         (!(request.auth.uid in existing().memberUids) &&
+                          request.auth.uid in incoming().memberUids &&
+                          incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])) ||
+                         // Existing non-admin flatmate leaves the flat
+                         (request.auth.uid in existing().memberUids &&
+                          request.auth.uid != existing().adminUid &&
+                          !(request.auth.uid in incoming().memberUids) &&
+                          incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(flatId) && request.auth.uid == existing().adminUid;
+
+      // --- 3. Flatmates Subcollection ---
+      function isValidFlatmate(data) {
+        return data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+               data.claimedUid is string && data.claimedUid.size() <= 128 &&
+               data.emoji is string && data.emoji.size() <= 16 &&
+               data.colorHex is string && data.colorHex.size() >= 4 && data.colorHex.size() <= 9 &&
+               data.bio is string && data.bio.size() <= 160 &&
+               data.room is string && data.room.size() <= 40 &&
+               data.bday is string && data.bday.size() <= 40 &&
+               data.photoBase64 is string && data.photoBase64.size() <= 80000 &&
+               data.rentAmount is number && data.rentAmount >= 0 && data.rentAmount <= 1000000 &&
+               data.dailyJob is string && data.dailyJob.size() <= 80 &&
+               isValidStringList(data.cleanedDays, 0, 31) &&
+               isValidStringList(data.rentPaidMonths, 0, 48) &&
+               data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+               isValidStringList(data.memberUids, 1, 12) &&
+               isValidTimestamp(data.createdAt) &&
+               isValidTimestamp(data.updatedAt);
+      }
+
+      match /flatmates/{slotId} {
+        allow get: if isSignedIn() && isValidId(slotId) && (request.auth.uid in resource.data.memberUids || isFlatMember(flatId));
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(slotId) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['name', 'claimedUid', 'emoji', 'colorHex', 'bio', 'room', 'bday', 'photoBase64', 'rentAmount', 'dailyJob', 'cleanedDays', 'rentPaidMonths', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['name', 'claimedUid', 'emoji', 'colorHex', 'bio', 'room', 'bday', 'photoBase64', 'rentAmount', 'dailyJob', 'cleanedDays', 'rentPaidMonths', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         isValidFlatmate(incoming()) &&
+                         isFlatMember(flatId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(slotId) &&
+                         isValidFlatmate(incoming()) &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt && (
+                           // Claim an unclaimed slot after joining the flat
+                           (existing().claimedUid == '' &&
+                            incoming().claimedUid == request.auth.uid &&
+                            isFlatMember(flatId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['claimedUid', 'memberUids', 'updatedAt'])) ||
+                           // Self profile edit or Admin full edit
+                           ((request.auth.uid == existing().claimedUid || isFlatAdmin(flatId)) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'emoji', 'colorHex', 'bio', 'room', 'bday', 'photoBase64', 'rentAmount', 'dailyJob', 'cleanedDays', 'rentPaidMonths', 'claimedUid', 'memberUids', 'updatedAt'])) ||
+                           // Any flat member toggling daily chore/rent status or syncing memberUids
+                           (request.auth.uid in existing().memberUids &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['dailyJob', 'cleanedDays', 'rentPaidMonths', 'memberUids', 'updatedAt'])) ||
+                           // Sync newly joined memberUids
+                           (isFlatMember(flatId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+                         );
+
+        allow delete: if isSignedIn() && isValidId(slotId) && isFlatAdmin(flatId);
+      }
+
+      // --- 4. Ledger Subcollection (Expenses & Payments) ---
+      function isValidLedgerEntry(data) {
+        return data.kind is string && data.kind in ['EXPENSE', 'PAYMENT'] &&
+               data.description is string && data.description.size() >= 1 && data.description.size() <= 120 &&
+               data.amount is number && data.amount > 0 && data.amount <= 1000000 &&
+               data.paidBy is string && data.paidBy.size() >= 1 && data.paidBy.size() <= 40 &&
+               data.paidTo is string && data.paidTo.size() <= 40 &&
+               isValidStringList(data.splitBetween, 0, 12) &&
+               data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+               isValidStringList(data.memberUids, 1, 12) &&
+               isValidTimestamp(data.createdAt) &&
+               isValidTimestamp(data.updatedAt);
+      }
+
+      match /ledger/{entryId} {
+        allow get: if isSignedIn() && isValidId(entryId) && request.auth.uid in resource.data.memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(entryId) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['kind', 'description', 'amount', 'paidBy', 'paidTo', 'splitBetween', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['kind', 'description', 'amount', 'paidBy', 'paidTo', 'splitBetween', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         isValidLedgerEntry(incoming()) &&
+                         isFlatMember(flatId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(entryId) &&
+                         isValidLedgerEntry(incoming()) &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         isFlatMember(flatId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(entryId) && (request.auth.uid == existing().createdByUid || isFlatAdmin(flatId));
+      }
+
+      // --- 5. Shopping Subcollection ---
+      function isValidShoppingItem(data) {
+        return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+               data.done is bool &&
+               data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 40 &&
+               data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+               isValidStringList(data.memberUids, 1, 12) &&
+               isValidTimestamp(data.createdAt) &&
+               isValidTimestamp(data.updatedAt);
+      }
+
+      match /shopping/{itemId} {
+        allow get: if isSignedIn() && isValidId(itemId) && request.auth.uid in resource.data.memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(itemId) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['name', 'done', 'addedBy', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['name', 'done', 'addedBy', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         isValidShoppingItem(incoming()) &&
+                         isFlatMember(flatId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(itemId) &&
+                         isValidShoppingItem(incoming()) &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt && (
+                           (request.auth.uid in existing().memberUids &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['done', 'updatedAt'])) ||
+                           (isFlatMember(flatId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+                         );
+
+        allow delete: if isSignedIn() && isValidId(itemId) && (request.auth.uid in existing().memberUids || isFlatAdmin(flatId));
+      }
+
+      // --- 6. Polls & Bets Subcollection ---
+      function isValidPoll(data) {
+        return data.question is string && data.question.size() >= 1 && data.question.size() <= 180 &&
+               isValidStringList(data.options, 2, 8) &&
+               data.kind is string && data.kind in ['POLL', 'BET'] &&
+               data.secret is bool &&
+               data.stakeText is string && data.stakeText.size() <= 80 &&
+               data.stakePoints is int && data.stakePoints >= 0 && data.stakePoints <= 100 &&
+               data.closed is bool &&
+               data.winnerIndex is int && data.winnerIndex >= -1 && data.winnerIndex < data.options.size() &&
+               data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 40 &&
+               data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+               isValidStringList(data.votedUids, 0, 12) &&
+               data.optionCounts is map && data.optionCounts.size() <= 8 &&
+               data.publicVotes is map && data.publicVotes.size() <= 12 &&
+               isValidStringList(data.memberUids, 1, 12) &&
+               isValidTimestamp(data.createdAt) &&
+               isValidTimestamp(data.updatedAt);
+      }
+
+      match /polls/{pollId} {
+        allow get: if isSignedIn() && isValidId(pollId) && request.auth.uid in resource.data.memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(pollId) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().closed == false &&
+                         incoming().winnerIndex == -1 &&
+                         incoming().votedUids.size() == 0 &&
+                         incoming().keys().hasAll(['question', 'options', 'kind', 'secret', 'stakeText', 'stakePoints', 'closed', 'winnerIndex', 'createdByName', 'createdByUid', 'votedUids', 'optionCounts', 'publicVotes', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['question', 'options', 'kind', 'secret', 'stakeText', 'stakePoints', 'closed', 'winnerIndex', 'createdByName', 'createdByUid', 'votedUids', 'optionCounts', 'publicVotes', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         isValidPoll(incoming()) &&
+                         isFlatMember(flatId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(pollId) &&
+                         isValidPoll(incoming()) &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().kind == existing().kind &&
+                         incoming().secret == existing().secret && (
+                           // Cast vote (once per UID; secret polls keep publicVotes frozen)
+                           (!existing().closed &&
+                            request.auth.uid in existing().memberUids &&
+                            !(request.auth.uid in existing().votedUids) &&
+                            request.auth.uid in incoming().votedUids &&
+                            incoming().votedUids.size() == existing().votedUids.size() + 1 &&
+                            (!existing().secret || incoming().publicVotes == existing().publicVotes) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['votedUids', 'optionCounts', 'publicVotes', 'updatedAt'])) ||
+                           // Creator or Admin closes poll / picks winner / edits question while open
+                           ((request.auth.uid == existing().createdByUid || isFlatAdmin(flatId)) &&
+                            (!existing().closed || isFlatAdmin(flatId)) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['question', 'stakeText', 'closed', 'winnerIndex', 'updatedAt'])) ||
+                           // Sync newly joined memberUids
+                           (isFlatMember(flatId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+                         );
+
+        allow delete: if isSignedIn() && isValidId(pollId) && (request.auth.uid == existing().createdByUid || isFlatAdmin(flatId));
+      }
+
+      // --- 7. Status Posts Subcollection (24h Stories) ---
+      function isValidStatusPost(data) {
+        return data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
+               data.text is string && data.text.size() <= 280 &&
+               data.imageBase64 is string && data.imageBase64.size() <= 260000 &&
+               (data.text.size() > 0 || data.imageBase64.size() > 0) &&
+               isValidStringList(data.seenByUids, 0, 12) &&
+               data.expiresAtMs is int && data.expiresAtMs > 0 &&
+               data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+               isValidStringList(data.memberUids, 1, 12) &&
+               isValidTimestamp(data.createdAt) &&
+               isValidTimestamp(data.updatedAt);
+      }
+
+      match /statusPosts/{postId} {
+        allow get: if isSignedIn() && isValidId(postId) && request.auth.uid in resource.data.memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(postId) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['authorName', 'text', 'imageBase64', 'seenByUids', 'expiresAtMs', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['authorName', 'text', 'imageBase64', 'seenByUids', 'expiresAtMs', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         isValidStatusPost(incoming()) &&
+                         isFlatMember(flatId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(postId) &&
+                         isValidStatusPost(incoming()) &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt && (
+                           (request.auth.uid in existing().memberUids &&
+                            request.auth.uid in incoming().seenByUids &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['seenByUids', 'updatedAt'])) ||
+                           (isFlatMember(flatId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+                         );
+
+        allow delete: if isSignedIn() && isValidId(postId) && (request.auth.uid == existing().createdByUid || isFlatAdmin(flatId));
+      }
+
+      // --- 8. Chat Messages Subcollection (Flat Chat + DMs) ---
+      function isValidChatMessage(data) {
+        return data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 100 &&
+               data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 40 &&
+               data.text is string && data.text.size() <= 1000 &&
+               data.imageBase64 is string && data.imageBase64.size() <= 260000 &&
+               (data.text.size() > 0 || data.imageBase64.size() > 0) &&
+               data.edited is bool &&
+               isValidStringList(data.readByUids, 0, 12) &&
+               data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+               isValidStringList(data.memberUids, 1, 12) &&
+               isValidTimestamp(data.createdAt) &&
+               isValidTimestamp(data.updatedAt);
+      }
+
+      match /chatMessages/{msgId} {
+        allow get: if isSignedIn() && isValidId(msgId) && request.auth.uid in resource.data.memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(msgId) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['channel', 'senderName', 'text', 'imageBase64', 'edited', 'readByUids', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['channel', 'senderName', 'text', 'imageBase64', 'edited', 'readByUids', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         isValidChatMessage(incoming()) &&
+                         isFlatMember(flatId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(msgId) &&
+                         isValidChatMessage(incoming()) &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().channel == existing().channel && (
+                           (request.auth.uid == existing().createdByUid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'updatedAt'])) ||
+                           (request.auth.uid in existing().memberUids &&
+                            request.auth.uid in incoming().readByUids &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['readByUids', 'updatedAt'])) ||
+                           (isFlatMember(flatId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+                         );
+
+        allow delete: if isSignedIn() && isValidId(msgId) && (request.auth.uid == existing().createdByUid || isFlatAdmin(flatId));
+      }
+
+      // --- 9. Chores Subcollection ---
+      function isValidChore(data) {
+        return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+               data.description is string && data.description.size() <= 240 &&
+               data.frequency is string && data.frequency in ['DAILY', 'TWICE_WEEKLY', 'WEEKLY', 'BIWEEKLY', 'MONTHLY'] &&
+               data.assignedFlatmate is string && data.assignedFlatmate.size() <= 40 &&
+               data.completed is bool &&
+               data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+               isValidStringList(data.memberUids, 1, 12) &&
+               isValidTimestamp(data.createdAt) &&
+               isValidTimestamp(data.updatedAt);
+      }
+
+      match /chores/{choreId} {
+        allow get: if isSignedIn() && isValidId(choreId) && request.auth.uid in resource.data.memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(choreId) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['name', 'description', 'frequency', 'assignedFlatmate', 'completed', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['name', 'description', 'frequency', 'assignedFlatmate', 'completed', 'createdByUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+                         isValidChore(incoming()) &&
+                         isFlatMember(flatId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(choreId) &&
+                         isValidChore(incoming()) &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt && (
+                           (request.auth.uid in existing().memberUids &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'frequency', 'assignedFlatmate', 'completed', 'updatedAt'])) ||
+                           (isFlatMember(flatId) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+                         );
+
+        allow delete: if isSignedIn() && isValidId(choreId) && (request.auth.uid in existing().memberUids || isFlatAdmin(flatId));
+      }
+    }
+  }
+}
